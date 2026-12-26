@@ -56,6 +56,10 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 /// Canonical ternary type re-exported from [`ternary_types`].
 ///
 /// This is the same enum used across the SuperInstance ternary fleet:
@@ -157,8 +161,8 @@ impl TernaryGraph {
         let mut off_diagonal = 0usize;
         let mut self_loops = 0usize;
         for i in 0..self.n {
-            for j in 0..self.n {
-                if self.adj[i][j] != Ternary::Neutral {
+            for (j, &weight) in self.adj[i].iter().enumerate().take(self.n) {
+                if weight != Ternary::Neutral {
                     if i == j {
                         self_loops += 1;
                     } else {
@@ -232,8 +236,7 @@ impl TernaryGraph {
     /// ```
     ///
     /// For an **isolated** vertex (`d_i = 0`) the diagonal entry is left as
-    /// `1.0`, matching the convention used by NetworkX's
-    /// `normalized_laplacian_matrix`. Eigenvalues of `L_norm` lie in `[0, 2]`.
+    /// `1.0`. Eigenvalues of `L_norm` lie in `[0, 2]`.
     pub fn normalized_laplacian(&self) -> Vec<Vec<f64>> {
         let d = self.degree_matrix();
         let a = self.adjacency_f64();
@@ -377,7 +380,8 @@ pub fn all_pairs_shortest_paths(graph: &TernaryGraph) -> Vec<Vec<Option<f64>>> {
     }
     for (u, row) in dist.iter_mut().enumerate().take(n) {
         for (v, w) in graph.neighbors(u) {
-            row[v] = Some(i8::from(w) as f64);
+            let w = i8::from(w) as f64;
+            row[v] = Some(if u == v { w.min(0.0) } else { w });
         }
     }
 
@@ -394,44 +398,20 @@ pub fn all_pairs_shortest_paths(graph: &TernaryGraph) -> Vec<Vec<Option<f64>>> {
         }
     }
 
-    // Floyd-Warshall detects a negative cycle when any dist[i][i] < 0 after
-    // the main loop; vertices whose distance can be made arbitrarily negative
-    // are exactly those reachable from such a cycle, which we expose as None.
-    let mut on_neg_cycle = vec![false; n];
-    for i in 0..n {
-        if matches!(dist[i][i], Some(d) if d < 0.0) {
-            on_neg_cycle[i] = true;
-        }
-    }
-    // Propagate reachability forward along all edges.
-    for _ in 0..n {
-        let mut changed = false;
-        for u in 0..n {
-            if !on_neg_cycle[u] {
-                continue;
+    // A vertex with a negative diagonal is on a negative cycle. A pair has no
+    // shortest path exactly when some walk between them can pass through one.
+    let cyclic: Vec<usize> = (0..n)
+        .filter(|&k| matches!(dist[k][k], Some(d) if d < 0.0))
+        .collect();
+    let reach: Vec<Vec<bool>> = dist
+        .iter()
+        .map(|row| row.iter().map(Option::is_some).collect())
+        .collect();
+    for k in cyclic {
+        for i in (0..n).filter(|&i| reach[i][k]) {
+            for j in (0..n).filter(|&j| reach[k][j]) {
+                dist[i][j] = None;
             }
-            for (v, _) in graph.neighbors(u) {
-                if !on_neg_cycle[v] {
-                    on_neg_cycle[v] = true;
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    // Null out distances to/from every vertex on or downstream of a negative
-    // cycle. We collect the affected indices first so we never hold two
-    // mutable borrows of `dist` simultaneously.
-    let affected: Vec<usize> = (0..n).filter(|&i| on_neg_cycle[i]).collect();
-    for &i in &affected {
-        // dist[i][j] = None  AND  dist[j][i] = None  for every j.
-        for row in dist.iter_mut().take(n) {
-            row[i] = None;
-        }
-        for cell in dist[i].iter_mut().take(n) {
-            *cell = None;
         }
     }
 
@@ -456,7 +436,8 @@ pub fn label_propagation(graph: &TernaryGraph, max_iters: usize) -> Vec<usize> {
     let n = graph.n;
     let mut labels: Vec<usize> = (0..n).collect();
 
-    for _ in 0..max_iters {
+    // A directed graph can cycle between labellings for ever.
+    for _ in 0..max_iters.min(n.saturating_mul(10).saturating_add(1000)) {
         let mut changed = false;
         for v in 0..n {
             // Tally weighted votes per neighbor-label. Using a BTreeMap makes
@@ -513,49 +494,65 @@ pub fn label_propagation(graph: &TernaryGraph, max_iters: usize) -> Vec<usize> {
     labels
 }
 
-/// Compute the (signed) modularity `Q` of a community assignment.
+/// Compute the signed modularity `Q` of a community assignment.
 ///
-/// Uses the standard Newman definition
+/// Positive and negative edges are each compared with their own degree-based
+/// expectation (Gómez, Jensen & Arenas, *Phys. Rev. E* 80, 016114, 2009):
 ///
 /// ```text
-/// Q = (1 / 2m) · Σ_{i,j : c_i = c_j} ( A[i][j] − k_i·k_j / (2m) )
+/// Q = 1/(W⁺ + W⁻) · Σ_{c_i = c_j} [ A_ij − (p_i·p'_j / W⁺ − q_i·q'_j / W⁻) ]
 /// ```
 ///
-/// where `m` is [`edge_count`](TernaryGraph::edge_count), `A` is the
-/// (signed) adjacency matrix, and `k_i = Σ_j A[i][j]` is the signed weighted
-/// degree. Positive edges within a community raise `Q`; negative edges within
-/// a community lower it. Returns `0.0` for an edgeless graph.
-///
-/// **Note on signed graphs.** Strictly modularity is defined for non-negative
-/// weights; the formula above is the natural signed extension (Gómez,
-/// Jensen & Arenas, *Phys. Rev. L* 2009) and is useful for ranking partitions
-/// even when negative edges are present.
+/// where `p`, `p'` are the positive out- and in-degrees, `q`, `q'` the negative
+/// ones, and `W⁺`, `W⁻` the number of positive and negative matrix entries (an
+/// undirected edge is two entries). With no negative edges this is Newman's
+/// modularity. Returns `0.0` for an edgeless graph, and NaN if `communities`
+/// does not have one entry per vertex.
+#[allow(clippy::needless_range_loop)]
 pub fn modularity(graph: &TernaryGraph, communities: &[usize]) -> f64 {
     let n = graph.n;
-    let m = graph.edge_count() as f64;
-    if m == 0.0 {
+    if communities.len() != n {
+        return f64::NAN;
+    }
+    // Index 0: positive entries, index 1: negative entries.
+    let mut out = vec![[0.0f64; 2]; n];
+    let mut inc = vec![[0.0f64; 2]; n];
+    let mut total = [0.0f64; 2];
+    for i in 0..n {
+        for j in 0..n {
+            let sign = match graph.adj[i][j] {
+                Ternary::Positive => 0,
+                Ternary::Negative => 1,
+                Ternary::Neutral => continue,
+            };
+            out[i][sign] += 1.0;
+            inc[j][sign] += 1.0;
+            total[sign] += 1.0;
+        }
+    }
+    let all = total[0] + total[1];
+    if all == 0.0 {
         return 0.0;
     }
 
-    // Signed weighted degree k_i = sum_j A[i][j].
-    let mut k = vec![0.0f64; n];
-    for (i, ki) in k.iter_mut().enumerate().take(n) {
-        for j in 0..n {
-            *ki += i8::from(graph.adj[i][j]) as f64;
+    let expected = |i: usize, j: usize, sign: usize| {
+        if total[sign] == 0.0 {
+            0.0
+        } else {
+            out[i][sign] * inc[j][sign] / total[sign]
         }
-    }
-
+    };
     let mut q = 0.0;
     for i in 0..n {
         for j in 0..n {
             if communities[i] == communities[j] {
                 let a_ij = i8::from(graph.adj[i][j]) as f64;
-                q += a_ij - (k[i] * k[j]) / (2.0 * m);
+                q += a_ij - (expected(i, j, 0) - expected(i, j, 1));
             }
         }
     }
 
-    q / (2.0 * m)
+    q / all
 }
 
 /// Power iteration on `laplacian`, returning its top eigenvector (unit-norm).
@@ -599,8 +596,9 @@ fn power_iteration_laplacian(laplacian: &[Vec<f64>], n: usize, max_iters: usize)
 /// the first `k + 1` eigenvectors. The first (trivial, constant) eigenvector
 /// is discarded; the next ones form the embedding used for clustering.
 ///
-/// - For `k = 2`, vertices are split at the median of the Fiedler vector
-///   (the second-smallest eigenvector).
+/// - For `k = 2`, vertices are split by sign: of the Fiedler vector (the
+///   second-smallest eigenvector), or of the smallest one if the graph has
+///   negative edges.
 /// - For `k > 2`, each vertex is assigned to `sign(eigenvector)·hash mod k`
 ///   over the first `k + 1` non-trivial eigenvectors. This is a lightweight
 ///   stand-in for row-wise k-means; it gives reasonable partitions when the
@@ -665,7 +663,7 @@ pub fn spectral_clustering(graph: &TernaryGraph, k: usize) -> Vec<usize> {
     let mut current = shifted.clone();
     let mut eigenvectors = Vec::new();
 
-    for _ in 0..(k + 1).min(n) {
+    for _ in 0..k.saturating_add(1).min(n) {
         let eigvec = power_iteration_laplacian(&current, n, 300);
         let eigval: f64 = eigvec
             .iter()
@@ -693,20 +691,17 @@ pub fn spectral_clustering(graph: &TernaryGraph, k: usize) -> Vec<usize> {
         return vec![0; n];
     }
 
-    // The very first eigenvector of L for a connected graph is the constant
-    // vector (eigenvalue 0); the Fiedler vector is the second-smallest.
-    let fiedler_idx = if eigenvectors.len() > 1 { 1 } else { 0 };
-    let fiedler = &eigenvectors[fiedler_idx];
+    // With only positive edges the first eigenvector is constant and the
+    // second (Fiedler) one separates the groups. Negative edges make the first
+    // one itself carry the split between opposed groups.
+    let signed = graph.adj.iter().flatten().any(|&w| w == Ternary::Negative);
+    let split_idx = usize::from(!signed && eigenvectors.len() > 1);
 
     if k == 2 {
-        // Split at the median of the Fiedler vector. Use total_cmp so the sort
-        // is total even in the (theoretically impossible here) presence of NaN.
-        let mut sorted: Vec<f64> = fiedler.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        let median = sorted[n / 2];
-        return fiedler
+        // Split by sign, so the two groups need not be the same size.
+        return eigenvectors[split_idx]
             .iter()
-            .map(|&v| if v >= median { 1 } else { 0 })
+            .map(|&v| usize::from(v >= 0.0))
             .collect();
     }
 
@@ -1246,5 +1241,106 @@ mod tests {
         let g = TernaryGraph::new(4, false);
         let comp = connected_components(&g);
         assert_eq!(comp, vec![0, 1, 2, 3]);
+    }
+
+    fn random_graph(s: &mut u64, n: usize, directed: bool) -> TernaryGraph {
+        let mut g = TernaryGraph::new(n, directed);
+        for u in 0..n {
+            for v in 0..n {
+                *s ^= *s << 13;
+                *s ^= *s >> 7;
+                *s ^= *s << 17;
+                if *s % 3 == 0 {
+                    let w = if (*s >> 8) % 4 == 0 {
+                        Ternary::Negative
+                    } else {
+                        Ternary::Positive
+                    };
+                    g.add_edge(u, v, w);
+                }
+            }
+        }
+        g
+    }
+
+    /// Cheapest walk of each length; a change after `4n` steps means no minimum.
+    #[allow(clippy::needless_range_loop)]
+    fn slow_paths(g: &TernaryGraph, from: usize) -> Vec<Option<f64>> {
+        let n = g.n;
+        let mut at: Vec<Option<i64>> = vec![None; n];
+        at[from] = Some(0);
+        let mut best = at.clone();
+        let mut early = best.clone();
+        for step in 1..=8 * n {
+            let mut next: Vec<Option<i64>> = vec![None; n];
+            for u in 0..n {
+                for (v, w) in g.neighbors(u) {
+                    if let Some(d) = at[u] {
+                        let c = d + i8::from(w) as i64;
+                        next[v] = Some(next[v].map_or(c, |x: i64| x.min(c)));
+                    }
+                }
+            }
+            at = next;
+            for v in 0..n {
+                best[v] = match (best[v], at[v]) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+            if step == 4 * n {
+                early = best.clone();
+            }
+        }
+        (0..n)
+            .map(|v| best[v].filter(|_| early[v] == best[v]).map(|d| d as f64))
+            .collect()
+    }
+
+    #[test]
+    #[allow(clippy::needless_range_loop)]
+    fn test_paths_match_walk_enumeration() {
+        let mut s = 13;
+        for round in 0..600 {
+            let n = 1 + round % 5;
+            let g = random_graph(&mut s, n, round % 2 == 0);
+            let all = all_pairs_shortest_paths(&g);
+            for i in 0..n {
+                let want = slow_paths(&g, i);
+                assert_eq!(shortest_paths(&g, i), want, "{:?}", g.adj);
+                assert_eq!(all[i], want, "{:?}", g.adj);
+            }
+        }
+    }
+
+    #[test]
+    fn test_modularity_of_one_community_is_zero() {
+        let mut s = 17;
+        for round in 0..300 {
+            let n = 1 + round % 6;
+            let g = random_graph(&mut s, n, round % 2 == 0);
+            assert!(modularity(&g, &vec![0; n]).abs() < 1e-9);
+            let own: Vec<usize> = (0..n).collect();
+            assert!((-1.0..=1.0).contains(&modularity(&g, &own)));
+        }
+        assert!(modularity(&TernaryGraph::new(2, false), &[0]).is_nan());
+    }
+
+    #[test]
+    fn test_spectral_split_keeps_unequal_groups() {
+        for between in [Ternary::Positive, Ternary::Negative] {
+            let mut g = TernaryGraph::new(7, false);
+            for (lo, hi) in [(0, 5), (5, 7)] {
+                for u in lo..hi {
+                    for v in u + 1..hi {
+                        g.add_edge(u, v, Ternary::Positive);
+                    }
+                }
+            }
+            g.add_edge(4, 5, between);
+            let c = spectral_clustering(&g, 2);
+            assert!(c[..5].iter().all(|&x| x == c[0]), "{between:?} {c:?}");
+            assert!(c[5..].iter().all(|&x| x != c[0]), "{between:?} {c:?}");
+        }
     }
 }
