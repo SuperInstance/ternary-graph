@@ -161,8 +161,8 @@ impl TernaryGraph {
         let mut off_diagonal = 0usize;
         let mut self_loops = 0usize;
         for i in 0..self.n {
-            for j in 0..self.n {
-                if self.adj[i][j] != Ternary::Neutral {
+            for (j, &weight) in self.adj[i].iter().enumerate().take(self.n) {
+                if weight != Ternary::Neutral {
                     if i == j {
                         self_loops += 1;
                     } else {
