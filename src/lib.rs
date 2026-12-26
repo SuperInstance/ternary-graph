@@ -1264,6 +1264,7 @@ mod tests {
     }
 
     /// Cheapest walk of each length; a change after `4n` steps means no minimum.
+    #[allow(clippy::needless_range_loop)]
     fn slow_paths(g: &TernaryGraph, from: usize) -> Vec<Option<f64>> {
         let n = g.n;
         let mut at: Vec<Option<i64>> = vec![None; n];
@@ -1297,6 +1298,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::needless_range_loop)]
     fn test_paths_match_walk_enumeration() {
         let mut s = 13;
         for round in 0..600 {
