@@ -1,9 +1,10 @@
 [package]
 name = "ternary-graph"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT"
+exclude = ["AGENT.md", "AGENTS.md", "CLAUDE.md", "memory/", ".gcconfig", "target/"]
 description = "Graph algorithms over ternary-weighted edges {-1, 0, +1}: Bellman-Ford / Floyd-Warshall shortest paths, combinatorial and normalized Laplacians, label-propagation community detection, modularity, spectral clustering, and connected components."
 repository = "https://github.com/SuperInstance/ternary-graph"
 homepage = "https://github.com/SuperInstance/ternary-graph"
@@ -12,4 +13,4 @@ keywords = ["ternary", "graph", "clustering", "spectral", "shortest-path"]
 categories = ["algorithms", "mathematics", "science"]
 
 [dependencies]
-ternary-types = { git = "https://github.com/SuperInstance/ternary-types.git" }
+ternary-types = "0.3"

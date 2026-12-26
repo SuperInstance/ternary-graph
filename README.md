@@ -1,6 +1,6 @@
 # ternary-graph
 
-Graph algorithms operating on ternary-weighted edges {-1, 0, +1}. Provides adjacency matrices, shortest paths with signed weights, graph Laplacian computation, community detection via modularity optimization, and spectral clustering — all in the ternary weight domain.
+Graph algorithms operating on ternary-weighted edges {-1, 0, +1}. Provides adjacency matrices, shortest paths with signed weights, graph Laplacian computation, community detection by label propagation with a modularity score, and spectral clustering — all in the ternary weight domain.
 
 ## Why It Matters
 
@@ -8,10 +8,10 @@ Graph algorithms typically assume non-negative edge weights (Dijkstra requires i
 
 This crate provides:
 
-- **Ternary adjacency matrices** — O(1) edge lookup with 2-bit storage per edge
+- **Ternary adjacency matrices** — O(1) edge lookup, one byte per entry
 - **Graph Laplacian** — L = D − A, the foundation of spectral clustering
 - **Normalized Laplacian** — L_norm = D^(−1/2) L D^(−1/2), used in normalized spectral clustering (Ng, Jordan & Weiss, 2001)
-- **Community detection** via modularity maximization
+- **Community detection** by label propagation, and a signed modularity score
 - **Spectral clustering** using Laplacian eigenvectors
 
 ## How It Works
@@ -32,7 +32,7 @@ The adjacency matrix A is a ternary matrix: A[i][j] ∈ {-1, 0, +1}. Zero means 
 
 The combinatorial Laplacian is:
 
-```
+```text
 L = D − A
 ```
 
@@ -40,7 +40,7 @@ where D is the degree matrix (diagonal, D_ii = degree(i)) and A is the adjacency
 
 For vertex i:
 
-```
+```text
 L_ii = degree(i) = |{j : A[i][j] ≠ 0}|
 L_ij = −A[i][j]   if i ≠ j and edge exists
 L_ij = 0          otherwise
@@ -50,13 +50,13 @@ L_ij = 0          otherwise
 
 ### Normalized Laplacian
 
-```
+```text
 L_norm = D^(−1/2) L D^(−1/2)
 ```
 
 For vertex i with degree d_i:
 
-```
+```text
 L_norm[i][i] = 1
 L_norm[i][j] = −A[i][j] / √(d_i · d_j)    if edge exists
 ```
@@ -71,8 +71,8 @@ and the standard "shift + power iteration + Hotelling deflation" pipeline:
 1. Build the signed Laplacian `L = D − A`.
 2. Form `2n·I − L` so that the smallest eigenvalues of `L` become the largest.
 3. Use power iteration with deflation to extract the first `k + 1` eigenvectors.
-4. Discard the trivial constant eigenvector; for `k = 2` split vertices at
-   the median of the Fiedler vector; for `k > 2` hash each vertex's
+4. Discard the trivial constant eigenvector; for `k = 2` split vertices by the
+   sign of the Fiedler vector (of the first vector if there are negative edges); for `k > 2` hash each vertex's
    eigenvector-sign pattern mod `k`.
 
 This is a lightweight stand-in for the full Ng-Jordan-Weiss row-wise k-means
@@ -90,13 +90,13 @@ step. It produces correct partitions on graphs with a clean spectral gap.
 | `normalized_laplacian()` | O(n²) | O(n²) |
 | `spectral_clustering(k)` | O(n²·T + nkI) | O(n² + nk) |
 
-Where n = vertices, T = power iteration steps, I = k-means iterations.
+Where n = vertices, T = power iteration steps, I = power iteration steps.
 
 ### Signed Shortest Paths
 
 With ternary weights, "shortest" is redefined. The signed distance accumulates:
 
-```
+```text
 d(s→t) = Σₑ∈path w(e)    where w(e) ∈ {-1, 0, +1}
 ```
 
@@ -130,13 +130,6 @@ println!("Vertex 0 has {} connections", neighbors.len());
 // -> Vertex 0 has 2 connections
 ```
 
-Add `ternary-graph` to your `Cargo.toml`:
-
-```toml
-[dependencies]
-ternary-graph = { git = "https://github.com/SuperInstance/ternary-graph.git" }
-```
-
 The crate re-exports the [`Ternary`](https://docs.rs/ternary-types/latest/ternary_types/enum.Ternary.html)
 enum from `ternary-types`, so `Ternary::Positive` / `Neutral` / `Negative`
 are all available directly under `ternary_graph::`.
@@ -166,7 +159,7 @@ are all available directly under `ternary_graph::`.
 | `all_pairs_shortest_paths(&graph) -> Vec<Vec<Option<f64>>>` | Floyd-Warshall all-pairs; same `None` semantics for negative cycles |
 | `connected_components(&graph) -> Vec<usize>` | Components of the *positive-weight* subgraph |
 | `label_propagation(&graph, max_iters) -> Vec<usize>` | Deterministic weighted label propagation |
-| `modularity(&graph, &communities) -> f64` | Signed Newman modularity `Q` |
+| `modularity(&graph, &communities) -> f64` | Signed modularity `Q` (Gómez et al.); NaN if the length is wrong |
 | `spectral_clustering(&graph, k) -> Vec<usize>` | Spectral clustering via the signed Laplacian and power iteration |
 
 ## Architecture Notes
@@ -185,6 +178,20 @@ This crate bridges **both γ and η layers** of the γ + η = C framework:
 - **Modularity**: Newman, M.E.J., "Modularity and Community Structure in Networks," PNAS, 103(23), 8577-8582, 2006.
 - **Algebraic Connectivity**: Fiedler, M., "Algebraic Connectivity of Graphs," Czechoslovak Mathematical Journal, 23(2), 298-305, 1973.
 - **Bellman-Ford**: Bellman, R., "On a Routing Problem," Quarterly of Applied Mathematics, 16(1), 87-90, 1958.
+
+## Install
+
+```toml
+[dependencies]
+ternary-graph = "0.3"
+```
+
+The current release number is listed on crates.io (see crates.io).
+
+## Version history
+
+- **0.3.0** (see crates.io): All-pairs distances and modularity are now correct on signed graphs.
+- **0.2.0 and earlier** (see crates.io): see the commit history.
 
 ## License
 
